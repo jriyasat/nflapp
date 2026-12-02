@@ -25,6 +25,7 @@ import props_model as pm
 import sgp
 import tracker
 import db
+import sentiment as sm
 from shared import gate, paywall, logo_url, team_md, logo_img, TEAM_SET, LOGO_CFG, VALUE_EDGE_MIN
 from views.live import _live_score_map
 
@@ -156,6 +157,44 @@ def predictor_tab(ctx, g, away, home):
     st.caption("Base = de-vigged market consensus (85%) + Elo prior (15%) + backtested adjustments. "
                "EV assumes -110; Kelly shown at ¼ fraction. Historical ≠ future — size accordingly.")
 
+    season, week = g.get("season"), g.get("week")
+    if pd.notna(season) and pd.notna(week):
+        season, week = int(season), int(week)
+        st.divider()
+        blurb_key = f"matchup_blurb:{away}:{home}:{season}:{week}"
+        cached_blurb, _ = db.cache_get(blurb_key)
+        if cached_blurb:
+            st.markdown(f"🤖 **Why the model leans this way:** {cached_blurb}")
+        elif sm.OPENROUTER_AVAILABLE:
+            if st.button("🤖 Generate matchup blurb", key=f"blurb_btn_{away}_{home}"):
+                ctx_text = sm.matchup_context_text(away, home, season, week, pred)
+                prompt = ("Based ONLY on these computed numbers for one NFL game, write a "
+                          "2-3 sentence plain-English explanation of why the model leans the "
+                          "way it does. Do not invent facts not present in the data.\n\n" + ctx_text)
+                with st.spinner("Generating…"):
+                    blurb = sm.cached_llm_text(blurb_key, prompt, max_tokens=180)
+                if blurb:
+                    st.rerun()
+                else:
+                    st.warning("LLM unavailable right now.")
+
+        st.markdown("**🧠 Ask the model**")
+        q = st.text_input("Ask a question about this matchup", key=f"ask_q_{away}_{home}")
+        if st.button("Ask", key=f"ask_btn_{away}_{home}") and q:
+            if not sm.OPENROUTER_AVAILABLE:
+                st.warning("LLM unavailable right now.")
+            else:
+                ctx_text = sm.matchup_context_text(away, home, season, week, pred)
+                prompt = (f"{ctx_text}\n\nUser question: {q}\n"
+                          "Answer in 2-4 sentences using ONLY the numbers above. If the "
+                          "question can't be answered from this context, say so plainly.")
+                with st.spinner("Thinking…"):
+                    answer = sm.ask_llm(prompt, max_tokens=200)
+                if answer:
+                    st.info(answer)
+                else:
+                    st.warning("LLM unavailable right now.")
+
 # ---------------- props UI ----------------
 
 def props_tab(ctx, g, away, home):
@@ -193,7 +232,40 @@ def props_tab(ctx, g, away, home):
         if res["benched"]:
             st.warning("🚑 Benched: " + ", ".join(f"{b['player']} ({b['status']})" for b in res["benched"])
                        + " — volume redistributed")
+            if pd.notna(g.get("season")) and pd.notna(g.get("week")) and sm.OPENROUTER_AVAILABLE:
+                note_key = f"injury_note:{team}:{int(g['season'])}:{int(g['week'])}"
+                cached_note, _ = db.cache_get(note_key)
+                if cached_note:
+                    st.caption(f"🤖 {cached_note}")
+                elif st.button("🤖 Explain in plain English", key=f"injnote_{away}_{home}_{team}"):
+                    lines = [f"{b['player']} ({b['status']})" for b in res["benched"]]
+                    prompt = (f"These {team} players are out/doubtful this week: " + ", ".join(lines) +
+                              ". Their projected usage share was redistributed to healthy teammates. "
+                              "In 1-2 plain-English sentences, explain the practical impact for bettors. "
+                              "Do not invent facts beyond what's stated.")
+                    with st.spinner("Generating…"):
+                        note = sm.cached_llm_text(note_key, prompt, max_tokens=120)
+                    if note:
+                        st.rerun()
+                    else:
+                        st.warning("LLM unavailable right now.")
         projs = pm.edges_vs_lines(res["players"], lines)
+
+        # fantasy-value divergence flag: players the model projects heavy usage
+        # for but who are low-profile per Sleeper's search_rank (no ownership%/ADP
+        # field exists in this feed, so search_rank is the honest proxy we have).
+        ranks = dl.sleeper_search_rank()
+        if ranks:
+            def _usage(p):
+                return p.get("proj_rec_yds") or p.get("proj_rush") or p.get("proj_pass") or 0
+            top_usage = sorted((p for p in projs if p.get("player_id")),
+                               key=lambda p: -(_usage(p) or 0))[:5]
+            divergent = [(p["player"], ranks[p["player_id"]]) for p in top_usage
+                        if ranks.get(p["player_id"], 0) > 300]
+            if divergent:
+                st.caption("💎 **Value radar** — high projected usage, low Sleeper search-rank "
+                           "profile: " + ", ".join(f"{n} (rank #{sr})" for n, sr in divergent))
+
         rows = []  # one table per team, under its header (edge-sorted)
         for p in projs:
             name = p["player"] + (" ⚠️" if p.get("flag") else "")
@@ -658,7 +730,7 @@ def _completed_rows(ctx, season, week):
     """Completed games: final score + model receipts, graded at the nflverse
     CLOSING line (same standard as Track Record). Badges only where the model
     had a bettable lean (>=2.0 pts), matching the board's star/green rules."""
-    wk = ctx.games[(ctx.games["season"] == season) & (ctx.games["game_type"] == "REG") &
+    wk = ctx.games[(ctx.games["season"] == season) & (ctx.games["game_type"].isin(["REG", "POST"])) &
                    (ctx.games["week"] == week) & (ctx.games["result"].notna())].sort_values(["gameday", "gametime"])
     # honest receipts: each game's model line comes from an Elo that has NOT
     # absorbed that game's own result (one rebuild per distinct gameday)

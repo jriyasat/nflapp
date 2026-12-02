@@ -49,6 +49,15 @@ def _fresh(path, max_age_sec):
 
 _MEMO = {}
 
+# nflverse marks playoff games as WC/DIV/CON/SB; the app standardizes on POST.
+POST_GAME_TYPES = {"WC": "POST", "DIV": "POST", "CON": "POST", "SB": "POST"}
+POST_ROUND_NAMES = {"WC": "Wild Card", "DIV": "Divisional", "CON": "Conference",
+                    "SB": "Super Bowl"}
+# App launched with the 2026 season (17-game era): playoff weeks are always 19-22,
+# so picks/results with week >= 19 are postseason (pre-2021 WC was week 18 -- never
+# had picks logged). Used to segment Track Record receipts.
+POST_WEEK_MIN = 19
+
 
 def load_games():
     """Full nflverse schedule/results table, cached 12h on disk; memoized in
@@ -93,6 +102,10 @@ def load_games():
     # nflverse calls the Rams "LA"; the rest of the app (divisions, logos, ESPN) uses "LAR".
     # Without this the Rams silently miss standings, rankings, injury adj, and logos.
     df[["home_team", "away_team"]] = df[["home_team", "away_team"]].replace({"LA": "LAR"})
+    # playoffs: WC/DIV/CON/SB -> POST (round preserved in game_round for labels).
+    # Makes the isin(["REG","POST"]) filters (Elo, form) work as designed.
+    df["game_round"] = df["game_type"].map(POST_ROUND_NAMES).fillna("")
+    df["game_type"] = df["game_type"].replace(POST_GAME_TYPES)
     for col in ["away_score", "home_score", "spread_line", "total_line",
                 "away_rest", "home_rest", "away_moneyline", "home_moneyline"]:
         df[col] = pd.to_numeric(df[col], errors="coerce")
@@ -111,13 +124,16 @@ def load_games():
 
 
 def current_season_week(df):
-    """Next unplayed REG week (falls back to latest played)."""
-    reg = df[df["game_type"] == "REG"]
-    unplayed = reg[reg["result"].isna()].sort_values(["season", "week"])
+    """Next unplayed week, REG then POST (falls back to latest played).
+
+    Playoff weeks number 19-22 within the same season, so plain (season, week)
+    ordering advances Wild Card -> Super Bowl automatically once REG is done."""
+    g = df[df["game_type"].isin(["REG", "POST"])]
+    unplayed = g[g["result"].isna()].sort_values(["season", "week"])
     if len(unplayed):
-        g = unplayed.iloc[0]
-        return int(g["season"]), int(g["week"])
-    last = reg.sort_values(["season", "week"]).iloc[-1]
+        r = unplayed.iloc[0]
+        return int(r["season"]), int(r["week"])
+    last = g.sort_values(["season", "week"]).iloc[-1]
     return int(last["season"]), int(last["week"])
 
 
@@ -453,6 +469,30 @@ def sleeper_injuries(max_age_h=1):
         out.setdefault(team, {})[name] = (st, p.get("position") or "", disp)
     _MEMO["sleeper"] = out
     _MEMO["sleeper_mt"] = mt
+    return out
+
+
+def sleeper_search_rank():
+    """{gsis_id: search_rank} from the cached sleeper_players.json -- Sleeper's
+    rough popularity/search ranking (lower = more well-known), the only
+    fantasy-profile-ish field this feed actually has (it has no ownership% or
+    ADP). No network refresh here -- sleeper_injuries() already owns that;
+    this just reads whatever's on disk, memoized by mtime."""
+    path = os.path.join(CACHE, "sleeper_players.json")
+    if not os.path.exists(path):
+        return {}
+    mt = os.path.getmtime(path)
+    if _MEMO.get("sleeper_rank_mt") == mt:
+        return _MEMO["sleeper_rank"]
+    try:
+        with open(path) as f:
+            players = json.load(f)
+    except Exception:
+        return {}
+    out = {p["gsis_id"]: p.get("search_rank") for p in players.values()
+           if p.get("gsis_id") and p.get("search_rank") is not None}
+    _MEMO["sleeper_rank"] = out
+    _MEMO["sleeper_rank_mt"] = mt
     return out
 
 
@@ -869,7 +909,14 @@ def load_player_stats():
     frames = []
     for s in (cur, cur - 1):
         path = os.path.join(CACHE, f"player_stats_{s}.csv")
-        if not _fresh(path, 12 * 3600):
+        # os.replace() onto a read-only bind-mounted path (v2's 8503/8504
+        # containers don't own this file, v1 does) doesn't fail cleanly on
+        # Docker Desktop's macOS fuse layer -- it can unlink the destination
+        # then fail to relink it, deleting the file outright. Skip the
+        # refresh attempt entirely when the path isn't writable, so a
+        # read-only mount is just read, never touched.
+        writable = not os.path.exists(path) or os.access(path, os.W_OK)
+        if writable and not _fresh(path, 12 * 3600):
             try:
                 r = requests.get(PLAYER_STATS_URL % s, timeout=120)
                 if r.status_code == 200 and len(r.content) > 100:
@@ -878,9 +925,8 @@ def load_player_stats():
                         f.write(r.content)
                     os.replace(tmp, path)
             except Exception:
-                # refresh failed (e.g. path is a read-only bind mount and
-                # os.replace can't swap onto it) — fall through and use
-                # whatever's on disk rather than dropping this season.
+                # refresh failed -- fall through and use whatever's on
+                # disk rather than dropping this season.
                 pass
         if os.path.exists(path):
             frames.append(pd.read_csv(path, usecols=lambda c: c in _PS_COLS,
