@@ -743,19 +743,25 @@ with tab1:
             else:
                 st.info('No sentiment scores yet.')
             if st.button(f'🔄 Refresh sentiment scores for Week {week}'):
-                with st.spinner('Collecting sentiment for all teams...'):
-                    import time
-                    for team in sorted(teams):
-                        existing = stm.get_sentiment_score(team, season, week, 'combined')
-                        if existing:
-                            continue
+                import time
+                todo = [t for t in sorted(teams) if not stm.get_sentiment_score(t, season, week, 'combined')]
+                if not todo:
+                    st.info('All teams already scored for this week.')
+                else:
+                    progress = st.progress(0.0)
+                    status = st.empty()
+                    for i, team in enumerate(todo):
+                        status.text(f'({i + 1}/{len(todo)}) {team}: collecting snippets…')
                         snippets = stm.collect_all_snippets(team, season, week)
                         if snippets:
+                            status.text(f'({i + 1}/{len(todo)}) {team}: scoring sentiment (LLM)…')
                             scores = stm.score_sentiment_llm(snippets)
                             if scores is not None:
                                 stm.store_sentiment_score(team, season, week, 'combined', scores)
                                 stm.store_snippets(team, season, week, 'combined', snippets)
                             time.sleep(2)
+                        progress.progress((i + 1) / len(todo))
+                    status.text('Done.')
                     st.success('Sentiment scores updated')
                     st.rerun()
         

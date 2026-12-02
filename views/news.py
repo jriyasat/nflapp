@@ -4,6 +4,8 @@ News page view.
 import streamlit as st
 import pandas as pd
 import data as dl
+import db
+import sentiment as sm
 
 def get_news():
     return dl.merged_news()
@@ -21,8 +23,26 @@ def _ago(iso):
 
 def news_page(ctx):
     st.header("📰 NFL News")
-    view = st.radio("Feed", ["All news", "🏥 Injuries & roster moves"], horizontal=True)
     items = get_news()
+    if items:
+        digest_key = f"news_digest:{pd.Timestamp.now().strftime('%Y-%m-%d')}"
+        cached_digest, _ = db.cache_get(digest_key)
+        if cached_digest:
+            st.info(f"🤖 **Today's digest:** {cached_digest}")
+        elif sm.OPENROUTER_AVAILABLE:
+            if st.button("🤖 Generate today's digest"):
+                ctx_lines = "\n".join(f"- {i['title']}: {i.get('desc','')[:150]}" for i in items[:15])
+                prompt = ("Based ONLY on these NFL news headlines/snippets, write a concise "
+                          "3-4 sentence digest of today's biggest storylines. Do not invent "
+                          "facts not present below.\n\n" + ctx_lines)
+                with st.spinner("Generating…"):
+                    digest = sm.cached_llm_text(digest_key, prompt, max_tokens=220)
+                if digest:
+                    st.rerun()
+                else:
+                    st.warning("LLM unavailable right now.")
+        st.divider()
+    view = st.radio("Feed", ["All news", "🏥 Injuries & roster moves"], horizontal=True)
     if view != "All news":
         items = [i for i in items if dl.is_injury_news(i)]
     if not items:

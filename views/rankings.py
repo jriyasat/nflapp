@@ -5,6 +5,8 @@ import streamlit as st
 import pandas as pd
 import altair as alt
 import predictor as pr
+import db
+import sentiment as sm
 from shared import logo_url, LOGO_CFG, TEAM_SET, get_elo
 
 TEAM_COLORS = {  # official primary brand color per team, for the progression chart
@@ -26,14 +28,15 @@ def _rankings_data(ctx, season, elo):
     if not done.empty:
         lw = int(done["week"].max())
         prev = pr.Elo(ctx.games[~((ctx.games["season"] == season) & (ctx.games["week"] == lw))]).ratings
-    rows = []
+    rows, deltas = [], {}
     for t, r in sorted(cur.items(), key=lambda kv: -kv[1]):
         if t not in TEAM_SET:
             continue  # defunct franchises (STL/SD/OAK) — in history, not in current rankings
         d = r - prev.get(t, r)
+        deltas[t] = d
         rows.append({"#": len(rows) + 1, "Team": t, "Logo": logo_url(t), "Rating": round(r),
                      "Δ wk": f"{'↑' if d > 0.5 else ('↓' if d < -0.5 else '–')} {d:+.0f}" if prev else "–"})
-    return rows
+    return rows, deltas
 
 def _history_df(elo, season):
     rows = [{"Week": wk, "Team": t, "Rating": round(r)}
@@ -47,7 +50,31 @@ def rankings_page(ctx):
                "Gap between two ratings predicts the winner (+100 pts ≈ 64% win chance). "
                "More: ❓ How It Works.")
     elo = get_elo(ctx.games)
-    rows = _rankings_data(ctx, ctx.season, elo)
+    rows, deltas = _rankings_data(ctx, ctx.season, elo)
+
+    cur_week_games = ctx.games[(ctx.games["season"] == ctx.season) & ctx.games["result"].notna()
+                               & ctx.games["game_type"].isin(["REG", "POST"])]
+    if deltas and not cur_week_games.empty:
+        week = int(cur_week_games["week"].max())
+        digest_key = f"top_movers:{ctx.season}:{week}"
+        cached_digest, _ = db.cache_get(digest_key)
+        if cached_digest:
+            st.info(f"🤖 {cached_digest}")
+        elif sm.OPENROUTER_AVAILABLE:
+            if st.button("🤖 Generate this week's top-movers digest"):
+                top = sorted(deltas.items(), key=lambda kv: -abs(kv[1]))[:8]
+                ctx_lines = "\n".join(f"{t}: {d:+.0f} rating pts this week" for t, d in top)
+                prompt = ("Based ONLY on these NFL power-ranking rating changes for one week, "
+                          "write a short paragraph (3-4 sentences) highlighting the biggest "
+                          "risers and fallers. Describe only the magnitude of change — do not "
+                          "invent reasons or storylines not present in the data.\n\n" + ctx_lines)
+                with st.spinner("Generating…"):
+                    digest = sm.cached_llm_text(digest_key, prompt, max_tokens=200)
+                if digest:
+                    st.rerun()
+                else:
+                    st.warning("LLM unavailable right now.")
+
     half = (len(rows) + 1) // 2
     c1, c2 = st.columns(2)
     c1.dataframe(pd.DataFrame(rows[:half]), column_config=LOGO_CFG, hide_index=True, width="stretch")

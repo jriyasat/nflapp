@@ -41,7 +41,7 @@ OPENROUTER_API_KEY = _openrouter_key()
 OPENROUTER_AVAILABLE = bool(OPENROUTER_API_KEY)
 
 OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions'
-OPENROUTER_MODEL = 'deepseek/deepseek-v3.2'
+OPENROUTER_MODEL = 'deepseek/deepseek-v4.1-flash-1017'
 
 EXA_API_KEY = os.environ.get("EXA_API_KEY")
 EXA_AVAILABLE = bool(EXA_API_KEY)
@@ -212,6 +212,57 @@ Return ONLY a JSON object with keys "confidence", "morale", "controversy" (float
         # infra/API failure: return None so callers skip storing a fake score
         # (distinct from the "no snippets" case above, which is genuinely neutral)
         return None
+
+def ask_llm(prompt, max_tokens=300, temperature=0.3):
+    """Generic OpenRouter text completion. Returns stripped string, or None on failure."""
+    if not OPENROUTER_AVAILABLE:
+        return None
+    headers = {'Authorization': f'Bearer {OPENROUTER_API_KEY}', 'Content-Type': 'application/json'}
+    payload = {'model': OPENROUTER_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
+               'temperature': temperature, 'max_tokens': max_tokens}
+    try:
+        resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=30)
+        resp.raise_for_status()
+        return resp.json()['choices'][0]['message']['content'].strip()
+    except Exception as e:
+        print(f'LLM call error: {e}')
+        return None
+
+
+def cached_llm_text(key, prompt, max_tokens=300, temperature=0.3):
+    """Cache-or-generate a plain-text LLM response under `key` in the shared cache.
+    Generate-once discipline: every AI feature in the app pays for one call per
+    key, ever, not one per pageview."""
+    cached, _ = db.cache_get(key)
+    if cached:
+        return cached
+    text = ask_llm(prompt, max_tokens=max_tokens, temperature=temperature)
+    if text:
+        db.cache_set(key, text)
+    return text
+
+
+def matchup_context_text(away, home, season, week, pred):
+    """Compact plain-text summary of a game's already-computed numbers, for
+    grounding an LLM prompt (matchup blurb, Q&A box) -- no new data fetched."""
+    lines = [f"{away} @ {home}, season {season} week {week}"]
+    if pred.get("market_spread") is not None:
+        lines.append(f"Market spread (home perspective, negative=home favored): {pred['market_spread']:+.1f}")
+    lines.append(f"Model spread (home perspective): {pred['model_spread']:+.1f}")
+    if pred.get("edge_pts") is not None:
+        side = home if pred["edge_pts"] > 0 else away
+        lines.append(f"Model edge: {abs(pred['edge_pts']):.1f} pts toward {side}")
+    if pred.get("model_total") is not None:
+        lines.append(f"Model total: {pred['model_total']:.1f} (market total: {pred.get('market_total')})")
+    for a in pred.get("adjustments", []):
+        lines.append(f"Adjustment [{a['module']}]: {a['team']} {a['pts']:+.1f} pts")
+    for team in (away, home):
+        s = get_sentiment_score(team, season, week, 'combined')
+        if s:
+            lines.append(f"{team} sentiment: confidence {s['confidence']:+.2f}, "
+                         f"morale {s['morale']:+.2f}, controversy {s['controversy']:+.2f}")
+    return "\n".join(lines)
+
 
 # ---------- storage (Turso shared_cache; falls back to local SQLite via db.py
 # if credentials are missing, same as team_ypp_history) ----------
