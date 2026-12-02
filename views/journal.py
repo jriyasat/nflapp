@@ -86,10 +86,15 @@ def journal_page(ctx):
                 st.rerun()
 
     with st.expander("➕ Log a bet", expanded=not len(bets)):
-        gs = ctx.games[(ctx.games["season"] == ctx.season) & (ctx.games["game_type"] == "REG")].sort_values(["week", "gameday"])
-        labels = [f"{r['away_team']} @ {r['home_team']} (W{int(r['week'])})" for _, r in gs.iterrows()]
+        gs = ctx.games[(ctx.games["season"] == ctx.season) & (ctx.games["game_type"].isin(["REG", "POST"]))].sort_values(["week", "gameday"])
+        label_week = {}
+        labels = []
+        for _, r in gs.iterrows():
+            lbl = f"{r['away_team']} @ {r['home_team']} — {r['game_round'] or 'Week ' + str(int(r['week']))}"
+            label_week[lbl] = int(r['week'])
+            labels.append(lbl)
         pick = st.selectbox("Game", labels)
-        glabel = pick.split(" (W")[0]
+        glabel = pick.split(" — ")[0]
         away_t, home_t = glabel.split(" @ ")
         btype = st.selectbox("Bet type", ["spread", "ml", "total"])
         if btype == "total":
@@ -110,7 +115,7 @@ def journal_page(ctx):
         if st.button("💾 Save bet"):
             journal.save_bet({
                 "date": pd.Timestamp.now().strftime("%Y-%m-%d"), "season": ctx.season,
-                "week": int(pick.split("(W")[1].rstrip(")")), "game": glabel,
+                "week": label_week[pick], "game": glabel,
                 "bet_type": btype, "selection": sel, "line": line, "odds": odds,
                 "stake": stake, "book": book}, ctx.USER)
             st.success("Saved. CLV fills in at kickoff; grade lands after the final.")

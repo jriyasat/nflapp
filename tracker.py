@@ -40,7 +40,7 @@ def log_predictions(games, elo, season, week, books_by_abbr=None, espn_odds=None
     MUST receive the same context the app displays with (books + espn +
     injuries) or the logged model diverges from the shown model."""
     existing = db.existing_pick_keys()
-    wk = games[(games["season"] == season) & (games["game_type"] == "REG")
+    wk = games[(games["season"] == season) & (games["game_type"].isin(["REG", "POST"]))
                & (games["week"] == week)]
     books_by_abbr = books_by_abbr or {}
     espn_odds = espn_odds or {}
@@ -103,7 +103,7 @@ def log_gust_papers(games, season, week, books_by_abbr=None, quiet=True):
     headline record — this is the live trial before any model change."""
     import weather
     existing = db.existing_pick_keys()
-    wk = games[(games["season"] == season) & (games["game_type"] == "REG")
+    wk = games[(games["season"] == season) & (games["game_type"].isin(["REG", "POST"]))
                & (games["week"] == week)]
     books_by_abbr = books_by_abbr or {}
     now = pd.Timestamp.now().strftime("%Y-%m-%d %H:%M")
@@ -145,7 +145,7 @@ def grade_predictions(games):
         season, week, label = int(p["season"]), int(p["week"]), p["game"]
         away, home = label.split(" @ ")
         m = games[(games["season"] == season) & (games["week"] == week) &
-                  (games["game_type"] == "REG") &
+                  (games["game_type"].isin(["REG", "POST"])) &
                   (games["away_team"] == away) & (games["home_team"] == home)]
         if m.empty or pd.isna(m.iloc[0]["result"]):
             continue

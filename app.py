@@ -266,9 +266,12 @@ st.sidebar.caption("21+ · Entertainment & informational purposes only — not b
                    "If gambling stops being fun: **1-800-GAMBLER**. See **📜 Terms**.")
 season, week = dl.current_season_week(games)
 season = st.sidebar.number_input("Season", 2020, 2030, max(2020, min(2030, season)))
-weeks = sorted(games[(games["season"] == season) & (games["game_type"] == "REG")]["week"].unique())
-week = st.sidebar.selectbox("Week", weeks, index=weeks.index(week) if week in weeks else 0)
-week_games = games[(games["season"] == season) & (games["game_type"] == "REG") & (games["week"] == week)].sort_values(["gameday", "gametime"])
+weeks = sorted(games[(games["season"] == season) & (games["game_type"].isin(["REG", "POST"]))]["week"].unique())
+_round_lbl = (games[(games["season"] == season) & (games["game_round"] != "")]
+              .groupby("week")["game_round"].first().to_dict())
+week = st.sidebar.selectbox("Week", weeks, format_func=lambda wk: _round_lbl.get(wk, f"Week {wk}"),
+                            index=weeks.index(week) if week in weeks else 0)
+week_games = games[(games["season"] == season) & (games["game_type"].isin(["REG", "POST"])) & (games["week"] == week)].sort_values(["gameday", "gametime"])
 completed_games = week_games[week_games["result"].notna()]
 KEY_FILE = os.path.join(dl.CACHE, "odds_api_key.txt")
 try:
@@ -331,7 +334,7 @@ def fmt_spread(spread, home, away):
 def _board_rows(season, week):
     """Week-at-a-glance board: model vs market for every UPCOMING game (15-min cache).
     Completed games move to the Completed section (score + model receipts)."""
-    wk = games[(games["season"] == season) & (games["game_type"] == "REG") &
+    wk = games[(games["season"] == season) & (games["game_type"].isin(["REG", "POST"])) &
                (games["week"] == week) & (games["result"].isna())].sort_values(["gameday", "gametime"])
     ts = _lines_updated_at()
     updated = _et(ts) if ts else "—"

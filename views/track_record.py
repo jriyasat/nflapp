@@ -3,6 +3,7 @@ Track Record page view.
 """
 import streamlit as st
 import pandas as pd
+import data as dl
 import tracker
 from shared import logo_url, LOGO_CFG
 
@@ -30,7 +31,10 @@ def track_record_page(ctx):
         st.info("No picks logged yet. The morning brief logs every |edge| ≥ 2 pt call the model "
                 "makes (sides + totals) and grades them against the **closing line**.")
         return
-    s = tracker.summary(picks)
+    # regular season only — playoff picks (week >= POST_WEEK_MIN) are segmented
+    # below so REG receipts stay apples-to-apples (Jeff, 2026-11-26)
+    picks_reg = picks[picks["week"] < dl.POST_WEEK_MIN]
+    s = tracker.summary(picks_reg)
     c = st.columns(5)
     c[0].metric("Sides (at close)", s["spread"]["record"],
                 f"{s['spread']['win_pct']:.1f}%" if s["spread"]["win_pct"] is not None else "—")
@@ -40,6 +44,26 @@ def track_record_page(ctx):
     c[2].metric("Profit (flat -110)", f"{profit:+.2f}u")
     c[3].metric("Graded picks", s["spread"]["n"] + s["total"]["n"])
     c[4].metric("Pending", s["pending"])
+
+    # ---- Playoffs: separate segment, same 2.0-pt discipline and books-only
+    # logging, tracked apart so REG receipts above stay apples-to-apples.
+    post = picks[picks["week"] >= dl.POST_WEEK_MIN]
+    st.subheader("🏆 Playoffs (tracked separately)")
+    sp = tracker.summary(post)
+    if sp["spread"]["n"] + sp["total"]["n"] == 0 and sp["pending"] == 0:
+        st.caption("No playoff picks yet — they log here in January with the same rules "
+                   "(edge ≥ 2.0 vs real book lines, graded at close), counted apart from "
+                   "the regular-season record above.")
+    else:
+        cpo = st.columns(5)
+        cpo[0].metric("Sides (at close)", sp["spread"]["record"],
+                      f"{sp['spread']['win_pct']:.1f}%" if sp["spread"]["win_pct"] is not None else "—")
+        cpo[1].metric("Totals (at close)", sp["total"]["record"],
+                      f"{sp['total']['win_pct']:.1f}%" if sp["total"]["win_pct"] is not None else "—")
+        cpo[2].metric("Profit (flat -110)", f"{sp['spread']['profit'] + sp['total']['profit']:+.2f}u")
+        cpo[3].metric("Graded picks", sp["spread"]["n"] + sp["total"]["n"])
+        cpo[4].metric("Pending", sp["pending"])
+
     # CLV vs closing line — the fast signal. Did the line the model locked (market_val_log,
     # converted to the pick's perspective) beat the number it closed at?
     clvs = []
