@@ -1,5 +1,63 @@
 # Changelog
 
+## 2026-12-02 (feature: AI feature batch from PENDING-CHANGES.md; fix: read-only bind-mount write crash; research: EPA vs YPP backtest)
+
+### Context
+`load_player_stats()` crashed 8503 in production: it tried to refresh a file
+that's read-only bind-mounted from v1 (`/Users/jeff/nfl-edge/data/player_stats_2026.csv`).
+`os.replace()` against that path doesn't fail atomically on Docker Desktop's
+macOS fuse layer -- it unlinked the destination then failed to relink it,
+deleting the file outright (confirmed: host file was fine, container's view
+of it was gone). A prior fix this session only caught the exception, which
+wasn't enough -- the damage happens before Python sees the error. Also
+confirmed via `docker cp`: writing into ANY individually bind-mounted file
+(even an unrelated one in the same container) can wedge the mount for
+others too, not just the one touched -- `docker cp` is now avoided entirely
+for those paths; host-side edits + container recreate is the only safe path.
+
+Also ran an EPA (expected points added) model as a candidate upgrade to the
+YPP signal (per Jeff: "the actual lever to pull is feature/data quality").
+EPA's standalone fit beat YPP (R²=0.232 vs 0.141, lower MAE/RMSE) but neither
+beat pure market+Elo in walk-forward backtests at any tested weight split --
+pure Elo outperformed both YPP and EPA blends at every point on the sweep.
+Decision: leave `predictor.py`'s live blend untouched this season; revisit
+weight tuning together in the off-season with fresh backtests.
+
+### Added
+- `epa_model.py`, `scripts/compute_epa_history.py`, `scripts/fit_epa_model.py`
+  -- EPA pipeline mirroring `ypp_model.py`'s architecture, numpy-only (no
+  sklearn/matplotlib, unlike the currently-broken `fit_ypp_model_from_cache.py`).
+  Not wired into the live predictor.
+- Playoff (POST) support ported from v1's commit `280ef3b` across `data.py`,
+  `app.py`, `tracker.py`, `journal.py`, `views/journal.py`,
+  `views/track_record.py`, `views/game_detail.py`, and the morning-brief/
+  prop-scan/prop-warm/value-radar scripts.
+- AI feature batch (PENDING-CHANGES.md #6, #7, #8, #11, scoped-down #5):
+  AI matchup blurb, "Ask the model" Q&A box, injury-to-plain-English note
+  (`views/game_detail.py`), Power Rankings top-movers digest
+  (`views/rankings.py`), news digest (`views/news.py`). All share new
+  `sentiment.py` helpers (`ask_llm`, `cached_llm_text`, `matchup_context_text`)
+  and are button-gated (never auto-fire) so LLM spend stays user-triggered.
+- Fantasy-value divergence flag on the Props tab (#13) -- model usage vs.
+  Sleeper's `search_rank` (the only fantasy-profile field that feed actually
+  has; no ownership%/ADP exists in it, labeled honestly rather than
+  overclaiming). Backed by new `data.sleeper_search_rank()`.
+- Progress bar + per-team status line on admin.py's sentiment-refresh button
+  (was a bare spinner).
+
+### Changed
+- OpenRouter model switched from `deepseek/deepseek-v3.2` to
+  `deepseek/deepseek-v4.1-flash-1017` (cheaper, newer) -- single constant in
+  `sentiment.py`, used by every LLM feature in the app.
+- `data.py`'s `load_player_stats()`: skips the refresh attempt entirely when
+  the destination path isn't writable (`os.access` check), instead of
+  attempting the write and catching the exception after the fact.
+
+### Fixed
+- Recreated `nfl-edge-v2` (8503) after the bind-mount wedge above -- full
+  stop/rm/run with identical mounts, not just a restart (restart alone
+  doesn't re-establish a wedged bind mount on Docker Desktop for Mac).
+
 ## 2026-11-04 (fix: /app/data not writable by appuser after image rebuild)
 
 ### Context
