@@ -1,5 +1,36 @@
 # Changelog
 
+## 2026-12-17 (fix: BODY CLOCK spot leaned the wrong way)
+
+### Context
+Backtest (walk-forward sides, 2021-2026, nflverse closing lines) of Pacific
+teams (SEA/SF/LA/LAC/LV) at Eastern-time hosts, 1pm ET kickoff: n=59, West
+team 33-26 ATS (55.9%), p~0.18, 2-5 in 2026. A point adjustment only
+produces picks at >=2 pts, where it degenerates into "always back the West
+team". Not added to the model.
+
+### Changes
+- `analytics.py` `situational_spots()`: BODY CLOCK for Pacific@ET 1pm now
+  shows the real record and leans the away (West) team. It previously leaned
+  the home team with a "slow-start" note the data contradicts. Other early
+  eastward trips (MT/CT) now show as untested, no lean.
+
+## 2026-12-07 (fixes: retrain progress meter, player_stats wedge, sentiment collection)
+
+### Changes
+- `scripts/fit_ypp_model_from_cache.py`: dropped sklearn/matplotlib (not in
+  image), numpy OLS; `[NN%]` stage markers on stdout.
+- `admin.py`: retrain button streams the script via Popen with a live
+  progress bar + stage text (was a 60s blocking subprocess that timed out).
+- `data.py` `load_player_stats()`: never writes to the bind-mounted path;
+  refreshes go to a sibling `_live/` scratch dir, bind mount is read-only
+  fallback. `os.access` proved unreliable on Docker Desktop's fuse layer.
+- `views/game_detail.py`: "Collect Sentiment for This Week" now calls
+  `ensure_sentiment_for_week()` (was a placeholder message).
+- `sentiment.py`: shared `_openrouter_complete()` with 900-token floor and 4
+  retries. Many OpenRouter providers for the pinned model ignore the reasoning
+  cap and return `content: null`; providers vary per call, so retry works.
+
 ## 2026-12-02 (feature: AI feature batch from PENDING-CHANGES.md; fix: read-only bind-mount write crash; research: EPA vs YPP backtest)
 
 ### Context

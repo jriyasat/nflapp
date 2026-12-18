@@ -183,8 +183,11 @@ def situational_spots(df, game_row):
         hour = None
     if away_tz is not None and home_tz is not None and hour is not None:
         hops = home_tz - away_tz  # >0 = traveling east
-        if hops >= 2 and hour <= 13:
-            spots.append(("BODY CLOCK", f"{away} (West) playing {gt} ET on East Coast -- slow-start angle", home))
+        if away_tz == TZ_RANK["PT"] and home_tz == TZ_RANK["ET"] and hour == 13:
+            # display-only, not a model adjustment: n=59 not significant, 2-5 in 2026
+            spots.append(("BODY CLOCK", f"{away} (Pacific) at 1pm ET -- old 'slow start' myth: West teams 33-26 ATS 2021-26 (55.9%), not significant", away))
+        elif hops >= 2 and hour <= 13:
+            spots.append(("BODY CLOCK", f"{away} traveling east for {gt} ET kickoff -- untested angle", None))
         elif hops <= -3 and hour >= 20:
             spots.append(("BODY CLOCK", f"{away} (East) in late/west window -- prime-time travel angle", home))
     # Division on deck (lookahead): next game is divisional, this one isn't
