@@ -1064,17 +1064,31 @@ with tab3:
             st.error("❌ YPP coefficients file missing.")
         
         if st.button("🔄 Retrain YPP Coefficients from Cache"):
-            with st.spinner("Retraining YPP model (10‑15 seconds)..."):
-                import subprocess
-                result = subprocess.run(
-                    ["python3", "/app/scripts/fit_ypp_model_from_cache.py"],
-                    capture_output=True, text=True, timeout=60
-                )
-                if result.returncode == 0:
-                    st.success("✅ YPP coefficients retrained")
-                    st.code(result.stdout[:2000])
-                else:
-                    st.error(f"❌ Retraining failed: {result.stderr[:1000]}")
+            import subprocess, re, time
+            bar = st.progress(0)
+            status = st.empty()
+            proc = subprocess.Popen(
+                ["python3", "-u", "/app/scripts/fit_ypp_model_from_cache.py"],
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1
+            )
+            lines, pct, start = [], 0, time.time()
+            for line in proc.stdout:
+                lines.append(line)
+                m = re.match(r"\[(\d+)%\]\s*(.*)", line.strip())
+                if m:
+                    pct = int(m.group(1))
+                    status.text(f"({pct}%, {time.time()-start:.0f}s) {m.group(2)}")
+                    bar.progress(pct)
+            proc.wait(timeout=180)
+            bar.progress(100)
+            output = "".join(lines)
+            if proc.returncode == 0:
+                status.text(f"Done in {time.time()-start:.0f}s")
+                st.success("✅ YPP coefficients retrained")
+                st.code(output[-2000:])
+            else:
+                status.text(f"Failed after {time.time()-start:.0f}s")
+                st.error(f"❌ Retraining failed: {output[-1000:]}")
 
         # Test Configuration
         st.subheader("🧪 Test Configuration")

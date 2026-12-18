@@ -160,6 +160,34 @@ def collect_all_snippets(team_abbr, season, week):
 # ---------- LLM scoring ----------
 
 @st.cache_data(ttl=600)
+def _openrouter_complete(prompt, max_tokens, temperature):
+    """POST to OpenRouter, return content string or None.
+    OpenRouter round-robins this model across many providers per call (not
+    sticky -- confirmed different providers on consecutive requests), and
+    most of them ignore the reasoning cap and burn the whole max_tokens
+    budget thinking (finish_reason: length, content: null). A generous
+    floor plus a few retries gives a well-behaved provider (confirmed:
+    InferenceNet, River) room to land, instead of failing on provider luck."""
+    headers = {'Authorization': f'Bearer {OPENROUTER_API_KEY}', 'Content-Type': 'application/json'}
+    payload = {'model': OPENROUTER_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
+               'temperature': temperature, 'max_tokens': max(max_tokens, 900),
+               'reasoning': {'max_tokens': 0}}
+    last_err = 'unknown'
+    for attempt in range(4):
+        try:
+            resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=30)
+            resp.raise_for_status()
+            result = resp.json()
+            content = result['choices'][0]['message'].get('content')
+            if content:
+                return content.strip()
+            last_err = f"empty content, finish_reason={result['choices'][0].get('finish_reason')}"
+        except Exception as e:
+            last_err = str(e)
+    print(f'LLM call error: {last_err}')
+    return None
+
+
 def score_sentiment_llm(snippets):
     """Send snippets to LLM, return dict with confidence, morale, controversy."""
     if not snippets:
@@ -182,25 +210,14 @@ Score the team's current situation on three dimensions (range -1.0 to +1.0):
 - **controversy**: Level of external drama, conflict, or distraction (0 = calm, +1 = high controversy).
 
 Return ONLY a JSON object with keys "confidence", "morale", "controversy" (floats). No commentary."""
-    
-    headers = {
-        'Authorization': f'Bearer {OPENROUTER_API_KEY}',
-        'Content-Type': 'application/json',
-    }
-    data = {
-        'model': OPENROUTER_MODEL,
-        'messages': [{'role': 'user', 'content': prompt}],
-        'temperature': 0.1,
-        'max_tokens': 200,
-    }
+
+    content = _openrouter_complete(prompt, max_tokens=400, temperature=0.1)
+    if not content:
+        # infra/API failure: return None so callers skip storing a fake score
+        # (distinct from the "no snippets" case above, which is genuinely neutral)
+        return None
     try:
-        resp = requests.post(OPENROUTER_URL, headers=headers, json=data, timeout=30)
-        resp.raise_for_status()
-        result = resp.json()
-        content = result['choices'][0]['message']['content'].strip()
-        # parse JSON
         parsed = json.loads(content)
-        # clamp values
         for key in ('confidence', 'morale', 'controversy'):
             val = parsed.get(key, 0.0)
             if not isinstance(val, (int, float)):
@@ -209,24 +226,13 @@ Return ONLY a JSON object with keys "confidence", "morale", "controversy" (float
         return parsed
     except Exception as e:
         print(f'LLM scoring error: {e}')
-        # infra/API failure: return None so callers skip storing a fake score
-        # (distinct from the "no snippets" case above, which is genuinely neutral)
         return None
 
 def ask_llm(prompt, max_tokens=300, temperature=0.3):
     """Generic OpenRouter text completion. Returns stripped string, or None on failure."""
     if not OPENROUTER_AVAILABLE:
         return None
-    headers = {'Authorization': f'Bearer {OPENROUTER_API_KEY}', 'Content-Type': 'application/json'}
-    payload = {'model': OPENROUTER_MODEL, 'messages': [{'role': 'user', 'content': prompt}],
-               'temperature': temperature, 'max_tokens': max_tokens}
-    try:
-        resp = requests.post(OPENROUTER_URL, headers=headers, json=payload, timeout=30)
-        resp.raise_for_status()
-        return resp.json()['choices'][0]['message']['content'].strip()
-    except Exception as e:
-        print(f'LLM call error: {e}')
-        return None
+    return _openrouter_complete(prompt, max_tokens, temperature)
 
 
 def cached_llm_text(key, prompt, max_tokens=300, temperature=0.3):

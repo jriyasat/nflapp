@@ -649,8 +649,13 @@ def sentiment_tab(ctx, g, away, home):
             
         else:
             st.warning(f"Sentiment scores not available for {away} and/or {home}. Ensure sentiment collection has run.")
-            if st.button("Collect Sentiment for This Week", key=f"collect_sent_{away}_{home}"):
-                st.info("Sentiment collection would run here (requires OpenRouter API key).")
+            if not stm.OPENROUTER_AVAILABLE:
+                st.info("Sentiment collection needs an OpenRouter API key (not configured here).")
+            elif st.button("Collect Sentiment for This Week", key=f"collect_sent_{away}_{home}"):
+                with st.spinner(f"Collecting sentiment for {away} and {home}..."):
+                    stm.ensure_sentiment_for_week(season, week, teams=[away, home])
+                st.success("Done")
+                st.rerun()
     except ImportError:
         st.error("Sentiment module not available.")
     except Exception as e:

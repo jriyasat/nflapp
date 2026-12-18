@@ -907,29 +907,32 @@ def load_player_stats():
     games = load_games()
     cur = int(games.loc[games["result"].isna(), "season"].max())
     frames = []
+    # v2's 8503/8504 containers bind-mount player_stats_*.csv read-only from
+    # v1 (v1 owns the file). os.access(path, W_OK) can't be trusted to flag
+    # that -- Docker Desktop's macOS fuse layer has reported a ro bind mount
+    # as writable, and os.replace() onto it then unlinks the destination and
+    # fails to relink it, deleting the file outright even though it's intact
+    # on the host. So never write to `path` at all: refresh into a sibling
+    # scratch file this container actually owns, and only ever read `path`
+    # (the bind-mounted original) as a fallback.
+    refresh_dir = os.path.join(CACHE, "_live")
+    os.makedirs(refresh_dir, exist_ok=True)
     for s in (cur, cur - 1):
         path = os.path.join(CACHE, f"player_stats_{s}.csv")
-        # os.replace() onto a read-only bind-mounted path (v2's 8503/8504
-        # containers don't own this file, v1 does) doesn't fail cleanly on
-        # Docker Desktop's macOS fuse layer -- it can unlink the destination
-        # then fail to relink it, deleting the file outright. Skip the
-        # refresh attempt entirely when the path isn't writable, so a
-        # read-only mount is just read, never touched.
-        writable = not os.path.exists(path) or os.access(path, os.W_OK)
-        if writable and not _fresh(path, 12 * 3600):
+        refreshed = os.path.join(refresh_dir, f"player_stats_{s}.csv")
+        if not _fresh(refreshed, 12 * 3600) and not _fresh(path, 12 * 3600):
             try:
                 r = requests.get(PLAYER_STATS_URL % s, timeout=120)
                 if r.status_code == 200 and len(r.content) > 100:
-                    tmp = path + ".tmp"  # atomic: concurrent readers never see a partial file
+                    tmp = refreshed + ".tmp"
                     with open(tmp, "wb") as f:
                         f.write(r.content)
-                    os.replace(tmp, path)
+                    os.replace(tmp, refreshed)
             except Exception:
-                # refresh failed -- fall through and use whatever's on
-                # disk rather than dropping this season.
                 pass
-        if os.path.exists(path):
-            frames.append(pd.read_csv(path, usecols=lambda c: c in _PS_COLS,
+        load_path = refreshed if os.path.exists(refreshed) else path
+        if os.path.exists(load_path):
+            frames.append(pd.read_csv(load_path, usecols=lambda c: c in _PS_COLS,
                                       low_memory=False))
     if not frames:
         raise RuntimeError("player stats unavailable")
