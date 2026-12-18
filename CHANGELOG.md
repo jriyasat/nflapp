@@ -15,6 +15,10 @@ team". Not added to the model.
   the home team with a "slow-start" note the data contradicts. Other early
   eastward trips (MT/CT) now show as untested, no lean.
 
+- Committed research/utility scripts left untracked: `scripts/_epa_vs_ypp_{isolate,sweep,walkforward}.py`,
+  `scripts/_market_weight_sweep.py`, `scripts/_season_breakdown_85.py` (backtest scratch, no model code),
+  `scripts/validate_v2_integrity.py` (pre-deploy checks).
+
 ## 2026-12-07 (fixes: retrain progress meter, player_stats wedge, sentiment collection)
 
 ### Changes
