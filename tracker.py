@@ -31,8 +31,18 @@ def log_predictions(games, elo, season, week, books_by_abbr=None, espn_odds=None
     for _, g in wk.iterrows():
         away, home = g["away_team"], g["home_team"]
         label = f"{away} @ {home}"
+        # wind feeds the totals model's validated adjustments (15+ mph: -2.7,
+        # 10-14: -1.2). Without this the totals model structurally cannot clear
+        # EDGE_MIN after W4 (the early-season crutch was its only trigger) —
+        # official totals picks flatlined W5-W15 2026 because of this missing wire.
+        try:
+            import weather
+            wind_mph, _wind_flag = weather.wind_for_game(g)
+        except Exception:
+            wind_mph = None
         pred = pr.predict_game(g, elo, books=books_by_abbr.get((away, home)),
-                               espn=espn_odds.get((away, home)), injuries=injuries)
+                               espn=espn_odds.get((away, home)), injuries=injuries,
+                               wind_mph=wind_mph)
         rows = []
         # spread picks log ONLY against a real multi-book market. The espn_ml/nflverse
         # fallbacks exist to carry the DISPLAY before lines post — an "edge" vs a
