@@ -483,7 +483,7 @@ _lines_ts = _lines_updated_at()
 st.sidebar.caption(f"🕐 Scores updated {_et(_games_mt) if _games_mt else '—'} · "
                    f"Lines updated {_et(_lines_ts) if _lines_ts else '—'}")
 views = (["Games", "🔴 Live", "📒 Bet Journal", "📈 Track Record", "🏆 Pick'em", "📰 News", "🏅 Standings",
-          "📊 Power Rankings", "❓ How It Works", "📜 Terms", "⚙️ Settings"] + (["👥 Users"] if IS_ADMIN else []))
+          "📊 Power Rankings", "🏟️ Playoff Picture", "❓ How It Works", "📜 Terms", "⚙️ Settings"] + (["👥 Users"] if IS_ADMIN else []))
 _qp = st.query_params.get("page")
 if _qp:  # deep-link support, e.g. ?page=journal from the bet-slip success link
     del st.query_params["page"]
@@ -1122,8 +1122,190 @@ def rankings_page():
         chart = alt.layer(lines, logos).add_params(sel)
         st.altair_chart(chart, width="stretch", key=f"pr_chart_{mode}")
 
+# ---------------- playoff picture page ----------------
+# projected wild-card slots (NFL assigns real slots late — labeled projected)
+_WC_SLOTS = [("AFC", 2, 7, "Sat", "4:35 PM"), ("NFC", 2, 7, "Sat", "8:15 PM"),
+             ("AFC", 3, 6, "Sun", "1:05 PM"), ("NFC", 3, 6, "Sun", "4:40 PM"),
+             ("AFC", 4, 5, "Sun", "8:20 PM"), ("NFC", 4, 5, "Mon", "8:15 PM")]
+
+
+@st.cache_data(ttl=3600)
+def _playoff_bundle(season):
+    """Everything the Playoff Picture page needs, computed once per hour."""
+    g = games[(games["season"] == season) & (games["game_type"] == "REG")]
+    played = g[g["result"].notna()]
+    stats = an.team_stats(games, season)
+    elo = pr.Elo(games)
+    snap = {wk: r for s, wk, r in getattr(elo, "history", []) if s == season}
+
+    # week containing Dec 1 (for the "power ranking since Dec 1" delta)
+    dec1 = pd.Timestamp(f"{season}-12-01")
+    dec_wk = None
+    for wk, grp in played.groupby("week"):
+        d = pd.to_datetime(grp["gameday"])
+        if d.min() <= dec1 <= d.max() + pd.Timedelta(days=2):
+            dec_wk = wk
+            break
+
+    # projected wild-card dates: Sat/Sun/Mon after the final W18 Sunday
+    w18 = g[g["week"] == g["week"].max()]
+    last_day = pd.to_datetime(w18["gameday"]).max()
+    wc_dates = {d: last_day + pd.Timedelta(days=off) for d, off in
+                (("Sat", 6), ("Sun", 7), ("Mon", 8))}
+    w18_gday = {}
+    for r in g[g["week"] == g["week"].max()].itertuples():
+        gd = pd.Timestamp(r.gameday)
+        w18_gday[r.home_team] = gd
+        w18_gday[r.away_team] = gd
+
+    def team_form(team):
+        tg = played[(played["home_team"] == team) | (played["away_team"] == team)]
+        tg = tg.sort_values(["week", "gameday"]).tail(5)
+        w = l = ats_w = ats_l = pf = pa = 0
+        for r in tg.itertuples():
+            home = r.home_team == team
+            res = r.result if home else -r.result
+            w += res > 0; l += res < 0
+            pf += r.home_score if home else r.away_score
+            pa += r.away_score if home else r.home_score
+            if pd.notna(r.spread_line):
+                cover = r.result > r.spread_line if home else r.result < r.spread_line
+                push = r.result == r.spread_line
+                ats_w += cover; ats_l += (not cover and not push)
+        streak = ""
+        for r in tg.iloc[::-1].itertuples():
+            res = r.result if r.home_team == team else -r.result
+            s = "W" if res > 0 else ("L" if res < 0 else "T")
+            if not streak:
+                streak = s
+            elif s == streak[0]:
+                streak += s
+            else:
+                break
+        streak = f"{streak[0]}{len(streak)}" if streak else "–"
+        return {"last5": f"{w}-{l}", "ats": f"{ats_w}-{ats_l}",
+                "pf": round(pf / max(len(tg), 1), 1), "pa": round(pa / max(len(tg), 1), 1),
+                "streak": streak}
+
+    def h2h(a, b):
+        m = games[(((games["away_team"] == a) & (games["home_team"] == b)) |
+                   ((games["away_team"] == b) & (games["home_team"] == a)))
+                  & games["result"].notna()].sort_values("gameday").tail(5)
+        wa = sum((r.home_team == a and r.result > 0) or (r.away_team == a and r.result < 0)
+                 for r in m.itertuples())
+        return f"{a} {wa}-{len(m) - wa}" if len(m) else "no meetings"
+
+    teams = {}
+    for t in TEAM_SET:
+        f = team_form(t)
+        dec_delta = None
+        if dec_wk in snap and dec_wk is not None and snap:
+            latest = snap[max(snap)]
+            dec_delta = latest.get(t, 0) - snap[dec_wk].get(t, latest.get(t, 0))
+        f["elo_dec"] = dec_delta
+        f["rest"] = None
+        teams[t] = f
+
+    try:
+        nv, _ = dl.nflverse_injuries(max_age_h=6)
+    except Exception:
+        nv = {}
+
+    matchups = []
+    for conf, hi, lo, dayname, slot in _WC_SLOTS:
+        seeds = an.playoff_seeds(stats, conf)
+        by_seed = {v: k for k, v in seeds.items()}
+        if hi not in by_seed or lo not in by_seed:
+            continue
+        home, away = by_seed[hi], by_seed[lo]
+        wc_date = wc_dates[dayname]
+        for t in (home, away):
+            gd = w18_gday.get(t)
+            if gd is not None:
+                teams[t]["rest"] = (wc_date - gd).days
+        p_home, proj = elo.predict(away, home)
+        matchups.append({
+            "conf": conf, "hi": hi, "lo": lo, "home": home, "away": away,
+            "date": wc_date, "slot": slot, "dayname": dayname,
+            "p_home": p_home, "proj": proj, "h2h": h2h(home, away),
+            "venue": an.STADIUMS.get(home, (None, None, "?"))[2],
+            "inj_home": (nv.get(home) or {}).get("rows", []),
+            "inj_away": (nv.get(away) or {}).get("rows", []),
+        })
+    byes = {conf: {v: k for k, v in an.playoff_seeds(stats, conf).items()}.get(1)
+            for conf in ("AFC", "NFC")}
+    return {"matchups": matchups, "byes": byes, "teams": teams,
+            "dec_wk": dec_wk, "wc_dates": wc_dates}
+
+
+def _inj_brief(rows):
+    """'3 Out · 1 Q' + up to 4 names, worst first. Designated players only —
+    the report also carries practice-only rows with empty status."""
+    sev_rank = {"Out": 0, "Doubtful": 1, "Questionable": 2}
+    rows = [r for r in rows if str(r.get("status", "")) in sev_rank]
+    if not rows:
+        return "none designated"
+    rows = sorted(rows, key=lambda r: sev_rank.get(str(r.get("status")), 3))
+    counts = {}
+    for r in rows:
+        s = str(r.get("status", "?"))
+        counts[s] = counts.get(s, 0) + 1
+    head = " · ".join(f"{n} {s}" for s, n in
+                      sorted(counts.items(), key=lambda kv: sev_rank.get(kv[0], 3)))
+    names = ", ".join(f"{r.get('name', '?')} ({r.get('position', '')}, {r.get('status', '')})"
+                      for r in rows[:4])
+    return f"{head} — {names}" + (" …" if len(rows) > 4 else "")
+
+
+def playoff_page():
+    st.header("🏟️ Playoff Picture")
+    st.caption("Projected bracket if the season ended today — seeds by win%, "
+               "division winners 1–4, wild cards 5–7. Dates, times and matchups are "
+               "**projections** until the league announces them.")
+    b = _playoff_bundle(season)
+    teams = b["teams"]
+
+    for conf in ("AFC", "NFC"):
+        st.subheader(f"{conf}")
+        bye = b["byes"].get(conf)
+        if bye:
+            t = teams[bye]
+            st.success(f"🛋️ **#1 {bye}** — bye week · last 5: {t['last5']} (ATS {t['ats']}) · "
+                       f"streak {t['streak']}")
+        for m in [m for m in b["matchups"] if m["conf"] == conf]:
+            with st.container(border=True):
+                dt = m["date"]
+                wx = "⛅ forecast TBD (in range ~2 wks out)"
+                try:
+                    import weather
+                    gust = weather.kickoff_gust(m["venue"], dt.strftime("%Y-%m-%d"), m["slot"])
+                    if gust is not None:
+                        wx = f"💨 gusts ~{gust:.0f} mph at kickoff (fcst)"
+                except Exception:
+                    pass
+                st.markdown(f"**#{m['lo']} {m['away']} @ #{m['hi']} {m['home']}** — "
+                            f"{dt.strftime('%a %b %-d')} · {m['slot']} PM ET *(projected)* · {wx}")
+                fav = m["home"] if m["p_home"] >= 0.5 else m["away"]
+                p_fav = m["p_home"] if m["p_home"] >= 0.5 else 1 - m["p_home"]
+                st.markdown(f"🤖 Model: **{fav} {p_fav:.0%}** · projected line "
+                            f"**{fav} {abs(m['proj']):.1f}** · H2H last 5: **{m['h2h']}**")
+                ca, cb = st.columns(2)
+                for col, t, inj in ((ca, m["away"], m["inj_away"]), (cb, m["home"], m["inj_home"])):
+                    tm = teams[t]
+                    dec = (f"{'+' if tm['elo_dec'] >= 0 else ''}{tm['elo_dec']:.0f} since Dec 1"
+                           if tm.get("elo_dec") is not None else "–")
+                    rest = f"{tm['rest']}d rest" if tm.get("rest") is not None else "rest TBD"
+                    col.markdown(f"**{t}** — last 5 **{tm['last5']}** (ATS {tm['ats']}) · "
+                                 f"{tm['pf']} PF / {tm['pa']} PA · streak {tm['streak']} · {rest}")
+                    col.caption(f"Elo {dec} · 🏥 {_inj_brief(inj)}")
+
+
 if page == "📊 Power Rankings":
     rankings_page()
+    st.stop()
+
+if page == "🏟️ Playoff Picture":
+    playoff_page()
     st.stop()
 
 # ---------------- how-it-works page ----------------

@@ -21,7 +21,7 @@ at.session_state["username"] = "jeff"
 at.session_state["name"] = "Jeff"
 at.run()
 pages = ["Games", "📒 Bet Journal", "📈 Track Record", "🏆 Pick'em", "📰 News",
-         "🏅 Standings", "📊 Power Rankings", "❓ How It Works", "📜 Terms", "⚙️ Settings"]
+         "🏅 Standings", "📊 Power Rankings", "🏟️ Playoff Picture", "❓ How It Works", "📜 Terms", "⚙️ Settings"]
 fail = 0
 for p in pages:
     at.session_state["nav_radio"] = p
