@@ -1204,6 +1204,21 @@ def _playoff_bundle(season):
             dec_delta = latest.get(t, 0) - snap[dec_wk].get(t, latest.get(t, 0))
         f["elo_dec"] = dec_delta
         f["rest"] = None
+        # trend chip: Elo movement since Dec 1 confirmed by last-5 record.
+        # Descriptive (form), NOT a predictive signal — the market sees form too.
+        wins5 = int(f["last5"].split("-")[0])
+        if dec_delta is None:
+            f["trend"] = "➖ Steady"
+        elif dec_delta >= 25 and wins5 >= 4:
+            f["trend"] = "🔥 Surging"
+        elif dec_delta >= 10:
+            f["trend"] = "📈 Trending up"
+        elif dec_delta <= -25 and wins5 <= 1:
+            f["trend"] = "🧊 Free fall"
+        elif dec_delta <= -10:
+            f["trend"] = "📉 Slipping"
+        else:
+            f["trend"] = "➖ Steady"
         teams[t] = f
 
     try:
@@ -1261,7 +1276,8 @@ def playoff_page():
     st.header("🏟️ Playoff Picture")
     st.caption("Projected bracket if the season ended today — seeds by win%, "
                "division winners 1–4, wild cards 5–7. Dates, times and matchups are "
-               "**projections** until the league announces them.")
+               "**projections** until the league announces them. Trend chips describe "
+               "current form — they are not a betting signal (the market sees form too).")
     b = _playoff_bundle(season)
     teams = b["teams"]
 
@@ -1270,8 +1286,8 @@ def playoff_page():
         bye = b["byes"].get(conf)
         if bye:
             t = teams[bye]
-            st.success(f"🛋️ **#1 {bye}** — bye week · last 5: {t['last5']} (ATS {t['ats']}) · "
-                       f"streak {t['streak']}")
+            st.success(f"🛋️ **#1 {bye}** — bye week · {t['trend']} · last 5: {t['last5']} "
+                       f"(ATS {t['ats']}) · streak {t['streak']}")
         for m in [m for m in b["matchups"] if m["conf"] == conf]:
             with st.container(border=True):
                 dt = m["date"]
@@ -1295,7 +1311,7 @@ def playoff_page():
                     dec = (f"{'+' if tm['elo_dec'] >= 0 else ''}{tm['elo_dec']:.0f} since Dec 1"
                            if tm.get("elo_dec") is not None else "–")
                     rest = f"{tm['rest']}d rest" if tm.get("rest") is not None else "rest TBD"
-                    col.markdown(f"**{t}** — last 5 **{tm['last5']}** (ATS {tm['ats']}) · "
+                    col.markdown(f"**{t}** {tm['trend']} — last 5 **{tm['last5']}** (ATS {tm['ats']}) · "
                                  f"{tm['pf']} PF / {tm['pa']} PA · streak {tm['streak']} · {rest}")
                     col.caption(f"Elo {dec} · 🏥 {_inj_brief(inj)}")
 
